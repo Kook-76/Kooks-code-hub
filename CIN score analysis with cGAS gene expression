@@ -1,0 +1,135 @@
+# -*- coding: utf-8 -*-
+"""
+Created on Wed Jun 10 14:08:10 2026
+
+@author: Kook
+"""
+
+
+# -*- coding: utf-8 -*-
+
+
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+from scipy import stats
+
+metmap_df = pd.read_csv(r"C:\Users\Kook\Downloads\MetMap_500__Metastatic_Potential_subsetted.csv")
+omics = pd.read_csv(r"C:\Users\Kook\Downloads\Omics_Signatures_Public_26Q1_subsetted.csv")
+
+
+print("Loading datasets...")
+
+
+expr_df = pd.read_csv(r"C:/Users/Kook/Downloads/Expression_(Short-read)_Public_26Q1_subsetted.csv")
+metmap_df = pd.read_csv(r"C:\Users\Kook\Downloads\MetMap_500__Metastatic_Potential_subsetted.csv")
+aneuploidy_df = pd.read_csv(r"C:/Users/Kook/Downloads/Omics_Signatures_Public_26Q1_subsetted.csv")
+
+
+expr_df.rename(columns={"Unnamed: 0": "DepMap_ID"}, inplace=True)
+aneuploidy_df.rename(columns={"Unnamed: 0": "DepMap_ID"}, inplace=True)
+metmap_df.rename(columns={"Unnamed: 0": "DepMap_ID"}, inplace=True)
+
+id_col = "DepMap_ID"
+
+
+print("Processing molecular signatures...")
+
+cgas_col = [c for c in expr_df.columns if c.startswith("CGAS")][0]
+ccl5_col = [c for c in expr_df.columns if c.startswith("STING1")][0]
+
+expr_df["cGAS_STING_Activation"] = expr_df[[cgas_col, ccl5_col]].mean(
+    axis=1
+)
+
+
+expr_clean = expr_df[[id_col, "cGAS_STING_Activation"]]
+
+
+cin_clean = aneuploidy_df[[id_col, "Aneuploidy"]]
+
+metmap_clean = metmap_df[[id_col, "all5"]]
+
+print("Merging data layers...")
+merged_df = expr_clean.merge(cin_clean, on=id_col).merge(
+    metmap_clean, on=id_col
+)
+print(f"Successfully merged data for {len(merged_df)} matching cell lines.")
+
+print("Applying biological stratification thresholds...")
+
+cin_threshold = merged_df["Aneuploidy"].median()
+cin_plus_df = merged_df[merged_df["Aneuploidy"] > cin_threshold].copy()
+low_cutoff = cin_plus_df["cGAS_STING_Activation"].quantile(0.15)
+high_cutoff = cin_plus_df["cGAS_STING_Activation"].quantile(0.5)
+
+
+def assign_cgas_status(score):
+    if score <= low_cutoff:
+        return "CIN+ / cGAS-Low"
+    elif score >= high_cutoff:
+        return "CIN+ / cGAS-High"
+    else:
+        return "Intermediate"
+
+
+cin_plus_df["Cohort"] = cin_plus_df["cGAS_STING_Activation"].apply(
+    assign_cgas_status
+)
+
+final_cohorts = cin_plus_df[cin_plus_df["Cohort"] != "Intermediate"]
+
+high_metastasis = final_cohorts[final_cohorts["Cohort"] == "CIN+ / cGAS-High"][
+    "all5"
+]
+low_metastasis = final_cohorts[final_cohorts["Cohort"] == "CIN+ / cGAS-Low"][
+    "all5"
+]
+
+u_stat, p_value = stats.mannwhitneyu(
+    high_metastasis, low_metastasis, alternative="two-sided"
+)
+
+print("\n--- ANALYSIS SUMMARY ---")
+print(f"CIN+ / cGAS-High Sample Size: n = {len(high_metastasis)}")
+print(f"CIN+ / cGAS-Low Sample Size:  n = {len(low_metastasis)}")
+print(f"Mann-Whitney U statistic:     {u_stat}")
+print(f"Calculated p-value:           {p_value:.5f}")
+
+print("\nGenerating boxplot...")
+plt.figure(figsize=(6, 7))
+
+sns.boxplot(
+    data=final_cohorts,
+    x="Cohort",
+    y="all5",
+    order=["CIN+ / cGAS-Low", "CIN+ / cGAS-High"],
+    fliersize=0,
+    width=0.5,
+)
+
+sns.stripplot(
+    data=final_cohorts,
+    x="Cohort",
+    y="all5",
+    order=["CIN+ / cGAS-Low", "CIN+ / cGAS-High"],
+    size=5,
+    alpha=0.5,
+    jitter=0.2,
+)
+
+plt.title(
+    f"Impact of cGAS Signaling on Metastasis in CIN+ Cell Lines\n(p = {p_value:.5f})",
+    fontsize=12,
+    fontweight="bold",
+    pad=15,
+)
+plt.xlabel("Cell Line Stratification", fontsize=11, labelpad=10)
+plt.ylabel("MetMap Overall Metastatic Potential", fontsize=11, labelpad=10)
+plt.tight_layout()
+
+plt.savefig("cin_cgas_metastasis_analysis.png", dpi=300)
+print("Analysis complete. Plot saved as 'cin_cgas_metastasis_analysis.png'.")
+plt.show()
